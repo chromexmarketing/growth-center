@@ -1905,3 +1905,11 @@ button.workspace-chat-mention:hover,button.workspace-chat-mention:focus-visible{
  .main.main-chat>.dm-shell.dm-mobile-open .dm-back-mobile{display:flex;align-items:center;gap:8px;flex-shrink:0;min-height:42px;padding:9px 16px;border:0;border-bottom:1px solid #383943;background:#1b1c24;color:#f4f4f6;font-size:14px;font-weight:600;cursor:pointer;text-align:left}
  .main.main-chat>.dm-shell.dm-mobile-open .dm-back-mobile span{font-size:28px;line-height:18px}
 }
+
+/* Multi-file previews shared by group chat and private messages */
+.workspace-chat-pending-attachments{padding:9px 10px;max-height:220px;overflow-y:auto}
+.workspace-chat-pending-count{font-size:12px;opacity:.7;margin-bottom:9px}
+.workspace-chat-pending-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:8px}
+.workspace-chat-pending-grid .workspace-chat-pending-attachment{margin:0;min-width:0}
+.workspace-chat-pending-grid .workspace-chat-pending-preview{min-width:0}
+.workspace-chat-pending-grid .workspace-chat-pending-preview strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;max-width:150px}
