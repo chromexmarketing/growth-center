@@ -354,7 +354,13 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
       .select('*')
       .eq(messageFilter, messageScope)
       .order('created_at')
-      .then(({ data }) => alive && setMessages(data ?? []))
+      .then(({ data }) => {
+        if (!alive) return
+        messagesLoaded.current = true
+        shouldStickToBottom.current = true
+        initialScrollDone.current = false
+        setMessages(data ?? [])
+      })
     supabase.from(reactionTable).select('*').then(({data})=>{if(alive&&data)setReactions(data)})
 
     const channel = supabase
@@ -419,18 +425,35 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
 
   const shouldStickToBottom = useRef(true)
   const initialScrollDone = useRef(false)
-  useEffect(() => {
-    initialScrollDone.current = false
-    shouldStickToBottom.current = true
-  }, [clientId,conversationId])
-  useEffect(() => {
+  const messagesLoaded = useRef(false)
+  const scrollToBottom = () => {
     const container = scrollRef.current
-    if (!container) return
+    if (container) container.scrollTop = container.scrollHeight
+  }
+  useLayoutEffect(() => {
+    initialScrollDone.current = false
+    messagesLoaded.current = false
+    shouldStickToBottom.current = true
+  }, [clientId, conversationId])
+  useLayoutEffect(() => {
+    if (!messagesLoaded.current) return
     if (!initialScrollDone.current || shouldStickToBottom.current) {
-      container.scrollTop = container.scrollHeight
+      scrollToBottom()
       initialScrollDone.current = true
     }
   }, [messages])
+  useEffect(() => {
+    const container = scrollRef.current
+    if (!container || typeof ResizeObserver === 'undefined') return
+    // Images, attachments and mobile viewport changes can increase content height
+    // after the initial render. Follow only while the reader is at the bottom.
+    const observer = new ResizeObserver(() => {
+      if (messagesLoaded.current && shouldStickToBottom.current) scrollToBottom()
+    })
+    observer.observe(container)
+    for (const child of container.children) observer.observe(child)
+    return () => observer.disconnect()
+  }, [messages, clientId, conversationId])
 
   function jumpToLatestMessage() {
     shouldStickToBottom.current = true
