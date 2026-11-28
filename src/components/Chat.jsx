@@ -330,9 +330,22 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
   const [uploading, setUploading] = useState(false)
   const [attachMenu, setAttachMenu] = useState(null)
   const animatedMessageIds = useRef(new Set())
-  const [pendingAttachment, setPendingAttachment] = useState(null)
-  const [attachmentPreview, setAttachmentPreview] = useState('')
-  useEffect(() => { if (!pendingAttachment?.type?.startsWith('image/')) { setAttachmentPreview(''); return }; const url = URL.createObjectURL(pendingAttachment); setAttachmentPreview(url); return () => URL.revokeObjectURL(url) }, [pendingAttachment])
+  const [pendingAttachments, setPendingAttachments] = useState([])
+  const [attachmentPreviews, setAttachmentPreviews] = useState([])
+  useEffect(() => {
+    const previews = pendingAttachments.map(file => ({
+      file, url: file.type?.startsWith('image/') ? URL.createObjectURL(file) : ''
+    }))
+    setAttachmentPreviews(previews)
+    return () => previews.forEach(item => { if (item.url) URL.revokeObjectURL(item.url) })
+  }, [pendingAttachments])
+  function addAttachments(files) {
+    const selected = Array.from(files || [])
+    const valid = selected.filter(file => file.size <= MAX_ATTACHMENT_BYTES)
+    if (valid.length !== selected.length) setSendingError('Files must each be 10 MB or smaller.')
+    else setSendingError('')
+    if (valid.length) setPendingAttachments(prev => [...prev, ...valid])
+  }
 
   useEffect(() => {
     let alive = true
@@ -453,31 +466,35 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
     }
   }
 
-  async function uploadAttachment(file) {
-    if (!file || uploading) return
+  async function uploadAttachments() {
+    if (!pendingAttachments.length || uploading) return
     jumpToLatestMessage()
-    if (file.size > MAX_ATTACHMENT_BYTES) { setSendingError('File must be 10 MB or smaller.'); return }
     setUploading(true)
     setSendingError('')
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120) || 'attachment'
-    const path = `${isDirect?conversationId:clientId}/${profile.id}/${crypto.randomUUID()}-${safeName}`
+    const files = [...pendingAttachments]
+    let completed = 0
     try {
-      const { error: storageError } = await supabase.storage.from(storageBucket).upload(path, file, { contentType: file.type || 'application/octet-stream', upsert: false })
-      if (storageError) throw storageError
-      const body = ATTACHMENT_PREFIX + JSON.stringify({ path, name: file.name, type: file.type, size: file.size })
-      const { data, error } = await supabase.from(messageTable).insert({
-        ...(isDirect ? {conversation_id:conversationId} : {client_id:clientId,sender_role:senderRole}), sender_id: profile.id, body,
-        ...(replyTo?.id ? { parent_id: replyTo.id } : {})
-      }).select().single()
-      if (error) {
-        await supabase.storage.from(storageBucket).remove([path])
-        throw error
+      for (const file of files) {
+        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-120) || 'attachment'
+        const path = `${isDirect?conversationId:clientId}/${profile.id}/${crypto.randomUUID()}-${safeName}`
+        const { error: storageError } = await supabase.storage.from(storageBucket).upload(path, file, { contentType: file.type || 'application/octet-stream', upsert: false })
+        if (storageError) throw storageError
+        const body = ATTACHMENT_PREFIX + JSON.stringify({ path, name: file.name, type: file.type, size: file.size })
+        const { data, error } = await supabase.from(messageTable).insert({
+          ...(isDirect ? {conversation_id:conversationId} : {client_id:clientId,sender_role:senderRole}),
+          sender_id: profile.id, body, ...(replyTo?.id ? { parent_id: replyTo.id } : {})
+        }).select().single()
+        if (error) {
+          await supabase.storage.from(storageBucket).remove([path])
+          throw error
+        }
+        setMessages(prev => prev.some(m => m.id === data.id) ? prev : [...prev, data])
+        completed++
+        setPendingAttachments(prev => prev.slice(1))
       }
-      setMessages(prev => prev.some(m => m.id === data.id) ? prev : [...prev, data])
       setReplyTo(null)
-      setPendingAttachment(null)
     } catch (error) {
-      setSendingError(error.message || 'Unable to upload file.')
+      setSendingError(error.message || 'Unable to upload files. Remaining files are still selected.')
     } finally {
       setUploading(false)
     }
@@ -587,7 +604,13 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
     <div className={`workspace-chat-compose-wrap ${composerFocused ? "chat-composer-active" : ""} ${draft.trim() ? "chat-composer-has-text" : ""}`}>
       {sendingError&&<p className="error-text">{sendingError}</p>}
       {replyTo&&<div className="workspace-chat-reply-preview"><div><small>Replying to <strong>{label(replyTo)}</strong></small><p>{replyTo.deleted_at?'Message deleted':parseAttachment(replyTo.body)?.name||plainMessageText(replyTo.body)}</p></div><button type="button" onClick={()=>setReplyTo(null)} aria-label="Cancel reply" title="Cancel reply">×</button></div>}
-      {pendingAttachment&&<div className="workspace-chat-pending-attachment"><div className="workspace-chat-pending-preview">{attachmentPreview?<img src={attachmentPreview} alt="Selected image preview"/>:<span>▤</span>}<div><strong>{pendingAttachment.name}</strong><small>{(pendingAttachment.size/1048576).toFixed(2)} MB · Not sent yet</small></div></div><button type="button" className="workspace-chat-pending-remove" onClick={()=>setPendingAttachment(null)} aria-label="Remove selected attachment">×</button></div>}
+      {pendingAttachments.length>0&&<div className="workspace-chat-pending-attachments" aria-label="Selected attachments">
+        <div className="workspace-chat-pending-count">{pendingAttachments.length} file{pendingAttachments.length===1?'':'s'} selected · Review before sending</div>
+        <div className="workspace-chat-pending-grid">{attachmentPreviews.map(({file,url},index)=><div className="workspace-chat-pending-attachment" key={index}>
+          <div className="workspace-chat-pending-preview">{url?<img src={url} alt={file.name}/>:<span>▤</span>}<div><strong title={file.name}>{file.name}</strong><small>{(file.size/1048576).toFixed(2)} MB · Not sent yet</small></div></div>
+          <button type="button" className="workspace-chat-pending-remove" disabled={uploading} onClick={()=>setPendingAttachments(prev=>prev.filter((_,i)=>i!==index))} aria-label={'Remove '+file.name}>×</button>
+        </div>)}</div>
+      </div>}
       <div className="workspace-chat-compose">
         {mentionMatches.length > 0 && <div className="workspace-chat-mention-picker" role="listbox" aria-label="Mention a channel member">
           <div className="workspace-chat-mention-picker-label">Mention someone</div>
@@ -598,13 +621,13 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
             <span className="workspace-chat-mention-person"><strong>{person.name}</strong><small>{person.id===profile.id?'You':person.role}</small></span>
           </button>)}
         </div>}
-        <div ref={composerRef} contentEditable suppressContentEditableWarning className="workspace-chat-textarea workspace-chat-rich-editor" role="textbox" aria-multiline="true" aria-label="Write a message" aria-autocomplete="list" aria-expanded={mentionMatches.length > 0} data-placeholder={isDirect?'Send a private message…':'Message your team…'} onFocus={()=>setComposerFocused(true)} onBlur={e=>{if(!e.currentTarget.parentElement?.parentElement?.contains(e.relatedTarget))setComposerFocused(false)}} onInput={()=>{setDraft(plainTextFromRuns(readComposerRuns(composerRef.current)));updateMentionSuggestions()}} onClick={updateMentionSuggestions} onKeyUp={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key))updateMentionSuggestions()}} onKeyDown={e=>{if(mentionMatches.length&&!e.nativeEvent.isComposing){if(e.key==='ArrowDown'){e.preventDefault();setMentionActive(v=>(v+1)%mentionMatches.length);return}if(e.key==='ArrowUp'){e.preventDefault();setMentionActive(v=>(v-1+mentionMatches.length)%mentionMatches.length);return}if(e.key==='Escape'){e.preventDefault();closeMentions();return}if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();insertMemberMention(mentionMatches[Math.min(mentionActive,mentionMatches.length-1)]);return}}if(e.key!=='Enter'||e.nativeEvent.isComposing)return;if(e.shiftKey){e.preventDefault();insertComposerLineBreak();closeMentions();return}const desktop=window.matchMedia('(min-width: 701px) and (pointer: fine)').matches;if(desktop&&!e.shiftKey){e.preventDefault();if(pendingAttachment){if(!uploading)uploadAttachment(pendingAttachment)}else if(draft.trim())send()}else if(!desktop&&(e.metaKey||e.ctrlKey)){e.preventDefault();if(pendingAttachment){if(!uploading)uploadAttachment(pendingAttachment)}else if(draft.trim())send()}}}></div>
+        <div ref={composerRef} contentEditable suppressContentEditableWarning className="workspace-chat-textarea workspace-chat-rich-editor" role="textbox" aria-multiline="true" aria-label="Write a message" aria-autocomplete="list" aria-expanded={mentionMatches.length > 0} data-placeholder={isDirect?'Send a private message…':'Message your team…'} onFocus={()=>setComposerFocused(true)} onBlur={e=>{if(!e.currentTarget.parentElement?.parentElement?.contains(e.relatedTarget))setComposerFocused(false)}} onInput={()=>{setDraft(plainTextFromRuns(readComposerRuns(composerRef.current)));updateMentionSuggestions()}} onClick={updateMentionSuggestions} onKeyUp={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key))updateMentionSuggestions()}} onKeyDown={e=>{if(mentionMatches.length&&!e.nativeEvent.isComposing){if(e.key==='ArrowDown'){e.preventDefault();setMentionActive(v=>(v+1)%mentionMatches.length);return}if(e.key==='ArrowUp'){e.preventDefault();setMentionActive(v=>(v-1+mentionMatches.length)%mentionMatches.length);return}if(e.key==='Escape'){e.preventDefault();closeMentions();return}if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();insertMemberMention(mentionMatches[Math.min(mentionActive,mentionMatches.length-1)]);return}}if(e.key!=='Enter'||e.nativeEvent.isComposing)return;if(e.shiftKey){e.preventDefault();insertComposerLineBreak();closeMentions();return}const desktop=window.matchMedia('(min-width: 701px) and (pointer: fine)').matches;if(desktop&&!e.shiftKey){e.preventDefault();if(pendingAttachments.length){if(!uploading)uploadAttachments()}else if(draft.trim())send()}else if(!desktop&&(e.metaKey||e.ctrlKey)){e.preventDefault();if(pendingAttachments.length){if(!uploading)uploadAttachments()}else if(draft.trim())send()}}}></div>
       <div className="workspace-chat-format-toolbar" role="toolbar" aria-label="Message formatting">
         <button type="button" title="Bold (select text)" aria-label="Bold" onMouseDown={e=>e.preventDefault()} onClick={()=>applyFormatting('bold')}><strong>B</strong></button>
         <button type="button" title="Italic (select text)" aria-label="Italic" onMouseDown={e=>e.preventDefault()} onClick={()=>applyFormatting('italic')}><em>I</em></button>
         <button type="button" title="Underline (select text)" aria-label="Underline" onMouseDown={e=>e.preventDefault()} onClick={()=>applyFormatting('underline')}><u>U</u></button>
       </div>
-        <div className="workspace-chat-compose-bottom"><input ref={mainFileRef} type="file" style={{display:"none"}} onChange={e=>{const file=e.target.files?.[0];e.target.value="";if(file){if(file.size>MAX_ATTACHMENT_BYTES){setSendingError("File must be 10 MB or smaller.");return}setSendingError("");setPendingAttachment(file)}}}/>{attachmentMenu("main")}<span>Enter to send · Shift + Enter for a new line</span><button className="btn" disabled={uploading||(!draft.trim()&&!pendingAttachment)} onClick={()=>{if(pendingAttachment)uploadAttachment(pendingAttachment);else send()}}>{uploading?"Sending…":"Send ↗"}</button></div>
+        <div className="workspace-chat-compose-bottom"><input ref={mainFileRef} type="file" multiple style={{display:"none"}} onChange={e=>{addAttachments(e.target.files);e.target.value=""}}/>{attachmentMenu("main")}<span>Enter to send · Shift + Enter for a new line</span><button className="btn" disabled={uploading||(!draft.trim()&&!pendingAttachments.length)} onClick={()=>{if(pendingAttachments.length)uploadAttachments();else send()}}>{uploading?"Sending…":pendingAttachments.length?`Send ${pendingAttachments.length} file${pendingAttachments.length===1?'':'s'} ↗`:"Send ↗"}</button></div>
       </div>
     </div>
   </div>
