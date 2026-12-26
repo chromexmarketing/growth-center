@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { readComposerRuns, plainTextFromRuns, serializeChatMessage, richRunsFromBody, plainMessageText, legacyChatRuns } from '../lib/chatRichText.js'
@@ -43,7 +44,7 @@ function Attachment({ attachment, bucket = 'chat-attachments' }) {
     } catch { setSaveError('Unable to save automatically. Touch and hold the image to save it.') }
     finally { setSavingImage(false) }
   }
-  useEffect(() => { if (!imageOpen) return; const close = e => { if (e.key === 'Escape') setImageOpen(false) }; window.addEventListener('keydown', close); return () => window.removeEventListener('keydown', close) }, [imageOpen])
+
   const size = attachment.size ? attachment.size < 1048576 ? `${Math.round(attachment.size/1024)} KB` : `${(attachment.size/1048576).toFixed(1)} MB` : ''
   const extension = attachment.name.split('.').pop()?.toUpperCase() || 'FILE'
   const linkStyle = {color:'inherit',textDecoration:'none'}
@@ -51,14 +52,14 @@ function Attachment({ attachment, bucket = 'chat-attachments' }) {
     {url && isImage && <button type="button" aria-label="View photo" onClick={()=>setImageOpen(true)} style={{display:'block',width:'fit-content',maxWidth:'100%',padding:0,border:0,background:'transparent',cursor:'zoom-in'}}>
       <img src={url} alt="Chat photo" style={{maxWidth:'100%',maxHeight:240,objectFit:'contain',borderRadius:12,display:'block',marginBottom:10}}/>
     </button>}
-    {imageOpen && url && <div role="dialog" aria-modal="true" aria-label="Photo preview" onClick={()=>setImageOpen(false)} style={{position:'fixed',inset:0,zIndex:10020,background:'rgba(0,0,0,.94)',display:'flex',alignItems:'center',justifyContent:'center',padding:16}}>
+    {imageOpen && url && createPortal(<dialog ref={openPhotoDialog} aria-label="Photo preview" onCancel={()=>setImageOpen(false)} onClick={()=>setImageOpen(false)} style={{position:'fixed',inset:0,margin:0,width:'100%',height:'100dvh',maxWidth:'none',maxHeight:'none',border:0,boxSizing:'border-box',background:'rgba(0,0,0,.96)',overflow:'hidden',overscrollBehavior:'none',padding:'calc(68px + env(safe-area-inset-top)) env(safe-area-inset-right) max(12px, env(safe-area-inset-bottom)) env(safe-area-inset-left)'}}>
       <div style={{position:'absolute',top:'max(18px, env(safe-area-inset-top))',right:18,left:18,display:'flex',alignItems:'center',justifyContent:'flex-end',gap:10,zIndex:1}}>
         <button type="button" onClick={e=>{e.stopPropagation();saveImage()}} disabled={savingImage} aria-label="Save photo" style={{color:'white',background:'rgba(255,255,255,.17)',border:0,borderRadius:24,padding:'10px 16px',fontSize:14,cursor:'pointer'}}>{savingImage?'Saving…':'↓ Save'}</button>
         <button type="button" aria-label="Close photo" onClick={()=>setImageOpen(false)} style={{color:'white',background:'rgba(255,255,255,.17)',border:0,borderRadius:30,width:42,height:42,fontSize:26,cursor:'pointer'}}>×</button>
       </div>
-      <img src={url} alt="Full-size chat photo" onClick={e=>e.stopPropagation()} style={{maxWidth:'100%',maxHeight:'84dvh',objectFit:'contain',borderRadius:8}}/>
+      <img src={url} alt="Full-size chat photo" onClick={e=>e.stopPropagation()} style={{display:'block',width:'100%',height:'100%',objectFit:'contain'}}/>
       {saveError&&<div role="status" style={{position:'absolute',bottom:32,left:18,right:18,textAlign:'center',color:'white',fontSize:13}}>{saveError}</div>}
-    </div>}
+    </dialog>, document.body)}
     {!isImage && <div style={{display:'flex',alignItems:'center',gap:9,padding:'8px 10px',border:'1px solid rgba(160,160,175,.2)',borderRadius:12,background:'rgba(150,150,165,.075)',minWidth:0}}>
       <span aria-hidden="true" style={{width:38,height:38,borderRadius:10,display:'grid',placeItems:'center',background:'rgba(115,125,255,.16)',color:'#a4afff',flexShrink:0,fontSize:20}}>{isImage?'▧':'▤'}</span>
       <div style={{minWidth:0,flex:1}}>
@@ -193,6 +194,12 @@ function MessageContent({ message, onMentionClick, allowedMentions, meId, bucket
 // Shared by both sides:
 //  - client:  clientId = their own id, senderRole = 'client'
 //  - admin:   clientId = selected client's id, senderRole = 'admin'
+// Keep only row IDs and offsets while the portal stays open.
+const readingPositions = new Map()
+function openPhotoDialog(node) {
+  if (node && !node.open) node.showModal()
+}
+
 export default function Chat({ profile, clientId, senderRole, title, conversationId = null, partnerId = null, partnerName = null }) {
   const isDirect = Boolean(conversationId)
   const messageTable = isDirect ? 'direct_messages' : 'messages'
@@ -203,24 +210,33 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
   const [messages, setMessages] = useState([])
   const [draft, setDraft] = useState('')
   const [composerFocused, setComposerFocused] = useState(false)
-  useEffect(() => {
-    if (!composerFocused) {
-      document.documentElement.style.removeProperty('--chromex-keyboard-inset')
-      return
-    }
+  useLayoutEffect(() => {
+    const main = scrollRef.current?.closest('.main-chat')
+    if (!main) return
     const viewport = window.visualViewport
-    if (!viewport) return
+    const mobile = window.matchMedia('(max-width:700px)')
+    const reset = () => {
+      main.style.removeProperty('top')
+      main.style.removeProperty('bottom')
+    }
     const update = () => {
-      const inset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop)
-      document.documentElement.style.setProperty('--chromex-keyboard-inset', inset + 'px')
+      if (!mobile.matches) return reset()
+      if (viewport && viewport.scale !== 1) return
+      const top = viewport?.offsetTop || 0
+      const bottom = Math.max(0, window.innerHeight - top - (viewport?.height || window.innerHeight))
+      const gap = composerFocused ? '0px' : '79px + env(safe-area-inset-bottom,0px)'
+      main.style.setProperty('top', top + 'px', 'important')
+      main.style.setProperty('bottom', 'calc(' + bottom + 'px + ' + gap + ')', 'important')
     }
     update()
-    viewport.addEventListener('resize', update)
-    viewport.addEventListener('scroll', update)
+    window.addEventListener('resize', update)
+    viewport?.addEventListener('resize', update)
+    viewport?.addEventListener('scroll', update)
     return () => {
-      viewport.removeEventListener('resize', update)
-      viewport.removeEventListener('scroll', update)
-      document.documentElement.style.removeProperty('--chromex-keyboard-inset')
+      window.removeEventListener('resize', update)
+      viewport?.removeEventListener('resize', update)
+      viewport?.removeEventListener('scroll', update)
+      reset()
     }
   }, [composerFocused])
 
@@ -357,8 +373,7 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
       .then(({ data }) => {
         if (!alive) return
         messagesLoaded.current = true
-        shouldStickToBottom.current = true
-        initialScrollDone.current = false
+
         setMessages(data ?? [])
       })
     supabase.from(reactionTable).select('*').then(({data})=>{if(alive&&data)setReactions(data)})
@@ -423,42 +438,57 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
     })
   },[clientId,conversationId,partnerId])
 
-  const shouldStickToBottom = useRef(true)
-  const initialScrollDone = useRef(false)
   const messagesLoaded = useRef(false)
-  const scrollToBottom = () => {
-    const container = scrollRef.current
-    if (container) container.scrollTop = container.scrollHeight
-  }
+  const positionKey = profile.id + ':' + messageTable + ':' + messageScope
+  const restoring = useRef(null)
   useLayoutEffect(() => {
-    initialScrollDone.current = false
     messagesLoaded.current = false
-    shouldStickToBottom.current = true
-  }, [clientId, conversationId])
-  useLayoutEffect(() => {
-    if (!messagesLoaded.current) return
-    if (!initialScrollDone.current || shouldStickToBottom.current) {
-      scrollToBottom()
-      initialScrollDone.current = true
+    restoring.current = null
+  }, [positionKey])
+
+  function rememberPosition(el) {
+    if (search || !messagesLoaded.current || !el.clientHeight) return
+    if (restoring.current !== null && Math.abs(el.scrollTop - restoring.current) < 1) return
+    restoring.current = null
+    if (el.scrollHeight - el.scrollTop - el.clientHeight <= 12) {
+      readingPositions.delete(positionKey)
+      return
     }
-  }, [messages])
-  useEffect(() => {
-    const container = scrollRef.current
-    if (!container || typeof ResizeObserver === 'undefined') return
-    // Images, attachments and mobile viewport changes can increase content height
-    // after the initial render. Follow only while the reader is at the bottom.
-    const observer = new ResizeObserver(() => {
-      if (messagesLoaded.current && shouldStickToBottom.current) scrollToBottom()
-    })
-    observer.observe(container)
-    for (const child of container.children) observer.observe(child)
+    const top = el.getBoundingClientRect().top
+    const row = Array.prototype.find.call(el.children, item => item.getBoundingClientRect().bottom > top)
+    if (row?.dataset.messageId) {
+      readingPositions.set(positionKey, { id: row.dataset.messageId, offset: row.getBoundingClientRect().top - top })
+    }
+  }
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el || !messagesLoaded.current) return
+    const saved = !search && readingPositions.get(positionKey)
+    const anchor = saved && Array.prototype.find.call(el.children, row => row.dataset.messageId === saved.id)
+    const align = () => {
+      if (!el.clientHeight || search) return
+      const current = readingPositions.get(positionKey)
+      if (!current) el.scrollTop = el.scrollHeight
+      else {
+        const target = current === saved ? anchor : Array.prototype.find.call(el.children, row => row.dataset.messageId === current.id)
+        if (target) el.scrollTop += target.getBoundingClientRect().top - el.getBoundingClientRect().top - current.offset
+        else el.scrollTop = el.scrollHeight
+      }
+      restoring.current = el.scrollTop
+    }
+    if (search) el.scrollTop = 0
+    else align()
+    const observer = new ResizeObserver(align)
+    observer.observe(el)
+    for (const child of el.children) observer.observe(child)
     return () => observer.disconnect()
-  }, [messages, clientId, conversationId])
+  }, [messages, positionKey, search])
 
   function jumpToLatestMessage() {
-    shouldStickToBottom.current = true
-    const container = scrollRef.current
-    if (container) container.scrollTop = container.scrollHeight
+    readingPositions.delete(positionKey)
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
   }
 
   async function send() {
@@ -599,12 +629,12 @@ export default function Chat({ profile, clientId, senderRole, title, conversatio
     </header>
     {membersOpen&&<div className="workspace-chat-overlay" onClick={()=>setMembersOpen(false)}><section className="workspace-chat-dialog" onClick={e=>e.stopPropagation()}><div className="workspace-chat-dialog-head"><h2>Channel members</h2><button onClick={()=>setMembersOpen(false)}>Close</button></div>{[...new Set([profile.id,clientId,...members.map(m=>m.user_id),...messages.map(m=>m.sender_id)])].map(id=><div className="workspace-chat-member" key={id}><div className="workspace-chat-avatar">{avatar(id,people[id]?.first_name||'Member')}</div><button className="workspace-chat-name-button" onClick={()=>showPerson(id)}>{people[id]?.first_name||'Team member'}{id===profile.id?' (you)':''}</button>{brandBadge(id,people[id]?.role)}</div>)}</section></div>}
     {selectedPerson&&<div className="workspace-chat-overlay" onClick={()=>setSelectedPerson(null)}><section className="workspace-chat-dialog workspace-chat-person-card" onClick={e=>e.stopPropagation()}><div className="workspace-chat-dialog-head"><h2>Member profile</h2><button onClick={()=>setSelectedPerson(null)}>Close</button></div><div className="workspace-chat-person-large">{avatar(selectedPerson,people[selectedPerson]?.first_name||'Member')}</div><h2>{people[selectedPerson]?.first_name||'Team member'}</h2><p className="muted">{people[selectedPerson]?.job_title || people[selectedPerson]?.brand_name || (people[selectedPerson]?.role==='admin'?'Chromex Marketing':'Client team')}</p><div className="workspace-chat-person-field"><strong>Email</strong><span>{people[selectedPerson]?.contact_email || (selectedPerson===profile.id?profile.email:'') || 'Not shared'}</span></div></section></div>}
-    <div className="workspace-chat-body" ref={scrollRef} onScroll={e=>{const el=e.currentTarget;shouldStickToBottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<100}}>
+    <div className="workspace-chat-body" ref={scrollRef} style={{overflowAnchor:'none',scrollBehavior:'auto'}} onScroll={e=>rememberPosition(e.currentTarget)}>
       {!shown.length&&<div className="workspace-chat-empty">{search?'No messages match your search.':'This is the beginning of your conversation.'}</div>}
       {shown.map((m,i)=>{
         const name=label(m)
         const grouped=i>0&&shown[i-1].sender_id===m.sender_id&&new Date(m.created_at)-new Date(shown[i-1].created_at)<1200000
-        return <div className={'workspace-chat-row'+(grouped?' compact':'')+(animatedMessageIds.current.has(m.id)?' chat-message-arrive':'')} key={m.id} onTouchStart={()=>{if(!m.deleted_at)startHold(m.id)}} onTouchEnd={cancelHold} onTouchMove={cancelHold} onTouchCancel={cancelHold} onContextMenu={e=>{if(window.matchMedia('(max-width:700px)').matches){e.preventDefault();if(!m.deleted_at)setMobileActions(m.id)}}}>
+        return <div className={'workspace-chat-row'+(grouped?' compact':'')+(animatedMessageIds.current.has(m.id)?' chat-message-arrive':'')} key={m.id} data-message-id={m.id} onTouchStart={()=>{if(!m.deleted_at)startHold(m.id)}} onTouchEnd={cancelHold} onTouchMove={cancelHold} onTouchCancel={cancelHold} onContextMenu={e=>{if(window.matchMedia('(max-width:700px)').matches){e.preventDefault();if(!m.deleted_at)setMobileActions(m.id)}}}>
           {grouped?<div className="workspace-chat-time-short">{new Date(m.created_at).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}</div>:<div className={'workspace-chat-avatar'+(m.sender_role==='admin'?' staff':'')}>{avatar(m.sender_id,name)}</div>}
           <div className="workspace-chat-message">
             {!grouped&&<div className="workspace-chat-author"><button className="workspace-chat-name-button" onClick={()=>showPerson(m.sender_id)}>{name}</button>{brandBadge(m.sender_id,m.sender_role)}<time>{new Date(m.created_at).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})}</time></div>}
